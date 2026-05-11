@@ -1,0 +1,293 @@
+# -*- coding: utf-8 -*-
+# COVID-19 Analytics Dashboard — Fluid Grid, No-Crop, Luxury Dark Mode
+
+import ctypes
+ctypes.windll.shcore.SetProcessDpiAwareness(1)  # DPI awareness at top
+
+import os
+import sys
+import tkinter as tk
+import pandas as pd
+import numpy as np
+import matplotlib
+matplotlib.use("TkAgg")
+import matplotlib.pyplot as plt
+import matplotlib.gridspec as gridspec
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+
+# ── Colour palette ────────────────────────────────────────────────────────────
+C_SIDEBAR   = "#000000"
+C_STAGE     = "#121212"
+C_CARD      = "#141414"
+C_BORDER    = "#252525"
+C_GOLD      = "#D4AF37"
+C_GOLD_DIM  = "#B89C4F"
+C_SLATE     = "#5B7FA6"
+C_WHITE     = "#EEEEEE"
+C_GRAY      = "#888888"
+FONT_FAMILY = "Segoe UI"
+
+plt.rcParams.update({
+    "font.family":       "sans-serif",
+    "font.sans-serif":   ["Segoe UI", "Roboto", "Arial"],
+    "figure.facecolor":  C_STAGE,
+    "axes.facecolor":    "#1A1A1A",
+    "axes.edgecolor":    "#333333",
+    "axes.labelcolor":   "#AAAAAA",
+    "axes.titlecolor":   C_GOLD,
+    "axes.titlesize":    11,
+    "axes.titleweight":  "bold",
+    "axes.labelsize":    10,
+    "xtick.color":       "#AAAAAA",
+    "ytick.color":       "#AAAAAA",
+    "xtick.labelsize":   9,
+    "ytick.labelsize":   9,
+    "text.color":        C_WHITE,
+    "grid.color":        "#2A2A2A",
+    "grid.linestyle":    "--",
+    "grid.alpha":        0.5,
+    "legend.fontsize":   9,
+    "legend.framealpha": 0.18,
+})
+
+class COVIDDashboard:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("COVID-19 Analytics Dashboard")
+        self.root.configure(bg=C_STAGE)
+        self.root.state('zoomed')  # Fill entire screen
+        self.root.update_idletasks()  # Pre-render geometry resolution
+
+        # ---- Layout weight for fluid grid ----
+        self.root.grid_rowconfigure(0, weight=1)
+        self.root.grid_columnconfigure(1, weight=1)
+
+        # ---- Data ----
+        self.df = self._load_dataset("country_wise_latest.csv")
+        self.stats = self._compute_core_metrics(self.df)
+
+        # ---- Sidebar ----
+        self.sidebar = tk.Frame(root, width=350, bg=C_SIDEBAR)
+        self.sidebar.grid(row=0, column=0, sticky="nsw")
+        self.sidebar.pack_propagate(False)
+        self._build_sidebar()
+
+        # ---- Main Stage (Chart Panel) ----
+        self.stage = tk.Frame(root, bg=C_STAGE)
+        self.stage.grid(row=0, column=1, sticky="nsew")
+        self.stage.bind("<Configure>", lambda e: self.redraw_charts())
+
+        # ---- Matplotlib backend ----
+        self.fig = None
+        self.canvas = None
+        self.stage.update_idletasks()
+        self.redraw_charts()
+
+    # ── Data loader with hygiene ──────────────────────────────────────────────
+    def _load_dataset(self, fname):
+        # Read CSV, strip headers, gracefully coerce types
+        df = pd.read_csv(
+            fname,
+            dtype=str,
+            encoding="utf-8"
+        )
+        df.columns = [c.strip() for c in df.columns]
+        for col in df.columns:
+            df[col] = df[col].astype(str).str.strip()
+        numeric_cols = ["Confirmed", "Deaths", "Recovered", "Active", "New cases", "New deaths", "New recovered", "Deaths / 100 Cases", "Deaths / 100 Recovered", "Confirmed last week", "1 week change", "1 week % increase", "WHO Region", "Country/Region"]
+        for col in df.columns:
+            try:
+                df[col] = pd.to_numeric(df[col], errors='ignore')
+            except:
+                pass
+        # Coerce some columns anyway, ignore errors
+        for col in ["Confirmed", "Deaths", "Recovered", "Active",
+                    "Deaths / 100 Cases", "Deaths / 100 Recovered",
+                    "Mortality Rate"]:
+            if col in df.columns:
+                df[col] = pd.to_numeric(df[col], errors="coerce")
+        return df
+
+    def _compute_core_metrics(self, df):
+        return {
+            "confirmed": int(df['Confirmed'].fillna(0).sum()),
+            "deaths": int(df['Deaths'].fillna(0).sum()),
+            "regions": len(df['WHO Region'].dropna().unique()),
+            "mortality": 0 if int(df['Confirmed'].fillna(0).sum()) == 0 else 
+                         round(100 * int(df['Deaths'].fillna(0).sum()) / int(df['Confirmed'].fillna(0).sum()), 2),
+        }
+
+    # ── Sidebar (Panel A) ──────────────────────────────────────────────────────
+    def _build_sidebar(self):
+        # Title
+        tk.Label(self.sidebar, text="COVID-19 Global Stats", anchor="w",
+                 font=(FONT_FAMILY, 15, "bold"), fg=C_GOLD, bg=C_SIDEBAR,
+                 pady=16).pack(fill="x", anchor="nw")
+
+        CARD_DATA = [
+            {"label": "Confirmed", "value": f"{self.stats['confirmed']:,}", "fg": C_GOLD},
+            {"label": "Deaths", "value": f"{self.stats['deaths']:,}", "fg": C_GOLD},
+            {"label": "Mortality", "value": f"{self.stats['mortality']:.2f}%", "fg": C_GOLD},
+            {"label": "Regions", "value": str(self.stats['regions']), "fg": C_GOLD},
+        ]
+        for card in CARD_DATA:
+            f = tk.Frame(self.sidebar, bg=C_CARD, height=92)
+            f.pack(fill="x", pady=11, padx=16)
+            f.pack_propagate(False)
+            tk.Label(f, text=card["label"], bg=C_CARD,
+                     fg=C_GRAY, font=(FONT_FAMILY, 12)).pack(anchor="w", pady=(16,0))
+            tk.Label(f, text=card["value"],
+                     bg=C_CARD, fg=card["fg"],
+                     font=(FONT_FAMILY, 22, "bold")).pack(anchor="w", pady=(6,8))
+
+        # Attribution and File Note
+        tk.Label(self.sidebar, text="• Data: WHO •", font=(FONT_FAMILY, 9), bg=C_SIDEBAR, fg="#666",
+                 anchor="w", pady=32).pack(side="bottom", fill="x")
+
+    # ── Main Visualization Engine (Panel B) ─────────────────────────────────────
+    def redraw_charts(self):
+        self.stage.update_idletasks()
+        # Clear previous figure/canvas
+        if self.canvas:
+            self.canvas.get_tk_widget().destroy()
+        if self.fig:
+            plt.close(self.fig)
+
+        w = max(600, self.stage.winfo_width())
+        h = max(444, self.stage.winfo_height())
+        dpi = 96
+        font_scale = max(0.65, min(0.97, min(w/1200, h/800)))
+
+        # Constrained no-crop: Master grid, marginless
+        self.fig = plt.figure(
+            figsize=(w / dpi, h / dpi),
+            dpi=dpi,
+            constrained_layout=True,
+            facecolor=C_STAGE
+        )
+        gs = gridspec.GridSpec(2, 2, figure=self.fig,
+                               height_ratios=[1,1],
+                               width_ratios=[1,1])
+
+        ax_rank   = self.fig.add_subplot(gs[0, 0])
+        ax_donut  = self.fig.add_subplot(gs[0, 1])
+        ax_corr   = self.fig.add_subplot(gs[1, 0])
+        ax_violin = self.fig.add_subplot(gs[1, 1])
+
+        self._draw_ranking(ax_rank)
+        self._draw_donut(ax_donut)
+        self._draw_correlations(ax_corr)
+        self._draw_violin(ax_violin)
+
+        for ax in self.fig.axes:
+            ax.title.set_fontsize(ax.title.get_fontsize() * font_scale)
+            ax.xaxis.label.set_fontsize(ax.xaxis.label.get_fontsize() * font_scale)
+            ax.yaxis.label.set_fontsize(ax.yaxis.label.get_fontsize() * font_scale)
+            ax.tick_params(labelsize=8.3 * font_scale)
+            legend = ax.get_legend()
+            if legend is not None:
+                for text in legend.get_texts():
+                    text.set_fontsize(8.6 * font_scale)
+
+        self.canvas = FigureCanvasTkAgg(self.fig, master=self.stage)
+        self.canvas.draw()
+        widget = self.canvas.get_tk_widget()
+        widget.configure(width=w, height=h)
+        widget.pack(fill="both", expand=True)
+
+    # ── Chart 1: Top 10 Global Ranking (Horizontal bar) ────────────────────────
+    def _draw_ranking(self, ax):
+        df_sorted = self.df.sort_values("Confirmed", ascending=False).head(10)
+        countries = df_sorted['Country/Region']
+        values = df_sorted['Confirmed']
+        bars = ax.barh(countries, values, color=C_GOLD, edgecolor=C_GOLD_DIM, alpha=0.88)
+        ax.set_title("Top 10 Countries — Confirmed Cases")
+        ax.invert_yaxis()
+        ax.xaxis.grid(True, linestyle="--", alpha=0.6)
+        ax.set_xlabel("Confirmed Cases")
+        ax.set_ylabel("")
+        ax.set_axisbelow(True)
+        for i, v in enumerate(values):
+            ax.text(v, i, f"{int(v):,}", va='center', ha='left', color=C_GOLD, fontsize=9, fontweight='bold')
+        ax.tick_params(axis="x", colors=C_GOLD, labelsize=8.5)
+        ax.set_facecolor(C_STAGE)
+        plt.setp(ax.get_yticklabels(), color=C_WHITE)
+        plt.setp(ax.get_xticklabels(), rotation=0, ha='center', color=C_WHITE)
+
+    # ── Chart 2: Donut Chart (Regional Share) ──────────────────────────────────
+    def _draw_donut(self, ax):
+        region_df = self.df.groupby("WHO Region")["Confirmed"].sum().sort_values(ascending=False)
+        regions = region_df.index
+        values = region_df.values
+        colors = plt.cm.Paired(np.linspace(0, 1, len(regions)))
+        wedges, texts, autotexts = ax.pie(
+            values,
+            labels=None,
+            startangle=100,
+            counterclock=False,
+            wedgeprops=dict(width=0.40, edgecolor=C_STAGE),
+            autopct="%1.1f%%",
+            colors=colors
+        )
+        ax.set(aspect="equal")
+        ax.set_title("Regional Share of Confirmed Cases")
+        legend_labels = [f"{region}: {int(val):,}" for region, val in zip(regions, values)]
+        ax.legend(wedges, legend_labels, title="Region", loc="center", bbox_to_anchor=(0.51, -0.26),
+                  frameon=False, fontsize=8.7, title_fontsize=9.7, labelspacing=0.32, ncol=1)
+        for text in texts + autotexts:
+            text.set_color(C_WHITE)
+        ax.set_facecolor(C_STAGE)
+
+    # ── Chart 3: Log-Scale Scatter (Death Correlations) ────────────────────────
+    def _draw_correlations(self, ax):
+        # Example: Confirmed vs Deaths
+        x = self.df['Confirmed']
+        y = self.df['Deaths']
+        ax.scatter(x, y, s=35, color=C_SLATE, alpha=0.74, edgecolor=C_WHITE, linewidths=0.6)
+        ax.set_xscale('log')
+        ax.set_yscale('log')
+        ax.set_title("Confirmed vs Deaths (Log-Log Scatter)")
+        ax.set_xlabel("Confirmed Cases (log)")
+        ax.set_ylabel("Deaths (log)")
+        ax.grid(True, which="both", linestyle='--', linewidth=0.7, alpha=0.40)
+        ax.set_facecolor(C_STAGE)
+        plt.setp(ax.get_xticklabels(), rotation=45, ha="right", color=C_WHITE)
+        plt.setp(ax.get_yticklabels(), color=C_WHITE)
+
+    # ── Chart 4: Violin (Mortality Spread by Region) ───────────────────────────
+    def _draw_violin(self, ax):
+        if "Deaths / 100 Cases" in self.df.columns:
+            df = self.df.copy()
+            df = df[pd.notnull(df["WHO Region"])]
+            grouped = df.groupby("WHO Region")["Deaths / 100 Cases"].apply(lambda x: x.dropna())
+            data = [grp.values for grp in grouped]
+            regions = grouped.index.tolist()
+            vparts = ax.violinplot(
+                data,
+                vert=True,
+                showmeans=False,
+                showmedians=True,
+                showextrema=True
+            )
+            for pc in vparts['bodies']:
+                pc.set_facecolor(C_GOLD)
+                pc.set_alpha(0.74)
+                pc.set_edgecolor(None)
+            vparts['cbars'].set_color(C_WHITE)
+            vparts['cmedians'].set_color(C_WHITE)
+            ax.set_xticks(np.arange(1, len(regions)+1))
+            ax.set_xticklabels(regions, rotation=45, ha="right", color=C_WHITE)
+            ax.set_ylabel("Deaths per 100 Cases (%)")
+            ax.set_title("Mortality Rate Spread by Region")
+        else:
+            ax.text(0.5, 0.5, "Mortality data missing", color=C_WHITE,
+                    ha="center", va="center", fontsize=12)
+            ax.set_xticks([])
+            ax.set_yticks([])
+        ax.set_facecolor(C_STAGE)
+        plt.setp(ax.get_yticklabels(), color=C_WHITE)
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = COVIDDashboard(root)
+    root.mainloop()
